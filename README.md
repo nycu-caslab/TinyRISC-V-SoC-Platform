@@ -13,24 +13,7 @@ Throughout AAML 2026, we will use the TinyRISC-V SoC Platform to explore hardwar
 ### RISC-V CPU
 For a CPU to function, it must rely on the Instruction Set Architecture (ISA). An instruction set is a predefined list of commands that determines which operations the hardware can understand and execute. In this Lab, we use **RISC-V**, an open source ISA.  
 
-Our CPU supports RV32IM, Zicsr, and `fence.i`. It runs in M-mode and implements
-`mcycle`, `mcycleh`, `mstatus` (MIE, MPIE and fixed MPP), `mtvec` (Direct),
-`mscratch`, `mepc`, `mcause`, `mtval`, and `mret`. BootROM installs a
-default stop handler. Applications can write `mtvec` to install a handler.
-
-Data-bus failures report a load or store access fault. A D-cache writeback
-failure during `fence.i` keeps the cache line dirty and reports the platform
-exception `mcause=24` with the failed line address in `mtval`. Firmware can fix
-the underlying problem and return to retry the instruction.
-
-AXI4-Lite passes byte strobes to peripherals that honor them. The board's
-AXI UART Lite at `0x40005000` ignores byte strobes, so stores in its 4 KiB
-window must be aligned word stores.
-
-Run the CPU fault and MMIO regression from the repository root with
-`bash Platform/hw/tests/run_cpu_faults.sh`. It uses Verilator, Python 3
-and a RISC-V bare-metal toolchain. Set `TARGET_PREFIX` if your toolchain
-uses a different prefix from `riscv64-unknown-elf`.
+Our CPU supports RV32IM, with M-mode only supporting `mcycle` and `mcycleh`, and it also supports the `fence.i` instructions.  
 
 Moreover, the hardware supports `CBO` (Cache-Block Management Operations). We implement the `zicbom` extension, which allows software to manually manage cache coherence by cleaning or invalidating cache blocks.
 <img alt="image" src="images/SoC_Arch_Diagram.svg" />

@@ -61,7 +61,7 @@ SYSCALLS_SRC := $(RUNTIME_DIR)/syscalls.c
 SYSCALLS_OBJ := $(TFLM_OBJ_DIR)/$(RUNTIME_DIR)/syscalls.o
 
 # RISC-V Compiled Params
-ARCH_FLAGS   := -march=rv32im_zicsr_zifencei -mabi=ilp32 -mcmodel=medany
+ARCH_FLAGS   := -march=rv32im -mabi=ilp32 -mcmodel=medany
 DEFINES      := $(APP_DEFINES)
 ifeq ($(TFLM_MODEL_ENABLED),1)
 DEFINES      += -DTFLM_MODEL_ENABLED=1 \
