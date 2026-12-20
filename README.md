@@ -13,7 +13,11 @@ Throughout AAML 2026, we will use the TinyRISC-V SoC Platform to explore hardwar
 ### RISC-V CPU
 For a CPU to function, it must rely on the Instruction Set Architecture (ISA). An instruction set is a predefined list of commands that determines which operations the hardware can understand and execute. In this Lab, we use **RISC-V**, an open source ISA.  
 
-Our CPU supports RV32IM, with M-mode only supporting `mcycle` and `mcycleh`, and it also supports the `fence.i` instructions.  
+Our CPU supports RV32IM, Zicsr, and `fence.i`. It runs in M-mode and supports
+synchronous trap entry and return with `mret`. The implemented CSRs are
+`mcycle`, `mcycleh`, `mstatus` (`MIE`, `MPIE`, and `MPP` fixed to M-mode),
+`mtvec` (Direct mode), `mscratch`, `mepc`, `mcause`, and `mtval`.
+Firmware can install a trap handler by setting `mtvec`.
 
 Moreover, the hardware supports `CBO` (Cache-Block Management Operations). We implement the `zicbom` extension, which allows software to manually manage cache coherence by cleaning or invalidating cache blocks.
 <img alt="image" src="images/SoC_Arch_Diagram.svg" />
