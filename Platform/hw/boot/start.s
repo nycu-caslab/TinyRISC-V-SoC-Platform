@@ -11,6 +11,9 @@
 .equ DDR_BASE,     0x60000000
 
 _start:
+    lla t0, .Ltrap_stop
+    csrw mtvec, t0
+
     # ------------------------------------------
     #  Init UART Base
     # ------------------------------------------
@@ -57,3 +60,7 @@ uart_getc:
     lw a0, UART_RX(s11)
     andi a0, a0, 0xFF
     ret
+
+    # Stop with the fault CSRs intact until firmware installs its own handler.
+.Ltrap_stop:
+    j .Ltrap_stop

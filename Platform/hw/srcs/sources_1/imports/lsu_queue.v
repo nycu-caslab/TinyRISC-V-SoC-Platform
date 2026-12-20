@@ -11,6 +11,7 @@ module lsu_queue
 (
     input clk_i,
     input rst_i,
+    input flush_i,
     input [DATASIZE-1:0] data_i,
     input push_i,
     input pop_i,
@@ -46,6 +47,10 @@ always @(posedge clk_i or negedge rst_i) begin
         for (i = 0; i < LENGTH; i = i + 1) begin
             ram_q[i] <= 0;
         end
+    end else if (flush_i) begin
+        wr_ptr <= 0;
+        rd_ptr <= 0;
+        count  <= 0;
     end else begin
         // Push
         if (accept && push_i) begin

@@ -10,7 +10,8 @@ module lsu
 )
 (   
      input           clk_i, 
-	 input           rst_i
+	 input           rst_i,
+          input           abort_i
 
     // data Interface
     ,input   [31:0]  opcode_inst_i,
@@ -95,6 +96,11 @@ always @(posedge clk_i or negedge rst_i) begin
         dflush_p <= 1'b0; dwriteback_p <= 1'b0; dinvalidate_p <= 1'b0; dzero_p <= 1'b0; iinvalidate_p <= 1'b0;
         mem_addr_p <= 32'b0; mem_addr_4_p <= 32'b0; mem_data_wr_p <= 32'b0; opcode_valid_p <= 1'b0;
         mem_data_wr_rot_p <= 32'b0; mem_mask_reg_p <= 4'b0;
+    end else if (abort_i) begin
+        lb_inst_p <= 0; lh_inst_p <= 0; lw_inst_p <= 0;
+        sh_inst_p <= 0; sw_inst_p <= 0; ld_inst_p <= 0; st_inst_p <= 0;
+        dflush_p <= 0; dwriteback_p <= 0; dinvalidate_p <= 0; dzero_p <= 0; iinvalidate_p <= 0;
+        opcode_valid_p <= 0;
     end else begin
         lb_inst_p <= lb_inst; lh_inst_p <= lh_inst; lw_inst_p <= lw_inst;
         sh_inst_p <= sh_inst; sw_inst_p <= sw_inst; sign_inst_p <= sign_inst; ld_inst_p <= ld_inst; st_inst_p <= st_inst;
@@ -138,6 +144,8 @@ always @(posedge clk_i or negedge rst_i)begin
     if(~rst_i) begin
         u_state <= 0; u_rd <= 0; u_wr <= 0; u_type <= 3'h0;
         u_sign <= 0; u_lh <= 0; u_addr <= 32'b0; u_data <= 32'b0;
+    end else if (abort_i) begin
+        u_state <= 0; u_rd <= 0; u_wr <= 0; u_type <= 0;
     end else begin
         if(unaligned_1_r) begin
             u_state <= 1; u_rd <= ld_inst_p; u_wr <= st_inst_p; u_type <= 3'h1;
@@ -199,7 +207,7 @@ always @(*)begin
 end
 
 lsu_queue #(.DATASIZE(DATASIZE), .LENGTH(QUEUE_LEN), .DEPTH(QUEUE_LEN)) LDQ (
-    .clk_i(clk_i), .rst_i(rst_i), .data_i(data_q_i), .push_i(push_q),
+    .clk_i(clk_i), .rst_i(rst_i), .flush_i(abort_i), .data_i(data_q_i), .push_i(push_q),
     .accept_o(resp_accept_o), .pop_i(pop_q), .data_o(resp_data_o), .valid_o(resp_valid_o)      
 );
 

@@ -7,7 +7,7 @@ OBJCOPY = $(TARGET_PREFIX)-objcopy
 
 BUILD_DIR ?= ../../build/boot
 
-ARCH_FLAGS   := -march=rv32imf -mabi=ilp32f
+ARCH_FLAGS   := -march=rv32imf_zicsr_zifencei -mabi=ilp32f
 COMMON_FLAGS := $(ARCH_FLAGS) -Os -g -ffunction-sections -fdata-sections -fno-builtin
 LDFLAGS      := $(ARCH_FLAGS) -T linker_bram.ld -nostartfiles -Wl,--gc-sections
 

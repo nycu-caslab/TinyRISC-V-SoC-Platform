@@ -8,6 +8,7 @@ module mmu
 (
      input          clk_i
     ,input          rst_i
+    ,input          abort_i
     ,input  [1:0]   priv_i
 
     // LSU Interface 
@@ -108,6 +109,7 @@ wire [31:0] dcache_wb_data_value;
 mmu_cache_ctrl u_mmu_cache_ctrl(
     .clk_i           (clk_i),
     .rst_i           (rst_i),
+    .abort_i         (abort_i),
 
     .mmu_dcache_rd_i (dcache_rd_c),
     .mmu_dcache_wr_i (dcache_wr_c),
@@ -149,6 +151,12 @@ end
 
 always @(posedge clk_i or negedge rst_i) begin
     if(~rst_i)begin
+        dcache_invalidate_o <= 1'b0;
+        dcache_flush_o <= 1'b0;
+        dcache_writeback_o <= 1'b0;
+        dcache_zero_o <= 1'b0;
+        icache_invalidate_o <= 1'b0;
+    end else if (abort_i) begin
         dcache_invalidate_o <= 1'b0;
         dcache_flush_o <= 1'b0;
         dcache_writeback_o <= 1'b0;

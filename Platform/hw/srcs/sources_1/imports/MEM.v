@@ -61,11 +61,13 @@ module MEM
     // ---- completion to WB -------------------------------------------------
     ,output  [31:0]  mem_writeback_value_o
     ,output          mem_writeback_valid_o
+    ,output          mem_fault_o
+    ,output  [31:0]  mem_fault_addr_o
     ,output          mem_hit_o          // dcache hit_o, observability only
 
     // ---- occupancy, for PipelineCtrl.v's EX_MEM_Reg hold and Backend_top's
     // admission/load-use interlocks ------------------------------------
-    ,output          mem_busy_o         // high from dispatch until mem_writeback_valid_o
+    ,output          mem_busy_o         // high until the request completes or faults
 
     // High whenever the in-flight access is a fast-path op that is ALSO
     // known to be a cache hit -- i.e. guaranteed to retire on a fixed,
@@ -90,17 +92,22 @@ module MEM
     ,output          dcache_writeback_o
     ,output          dcache_clean_all_o  // fence.i: level request, held until dcache_clean_done_i
     ,input           dcache_clean_done_i
+    ,input           dcache_clean_error_i
+    ,input   [31:0]  dcache_clean_error_addr_i
     ,input   [31:0]  dcache_resp_data_i
     ,input           dcache_resp_valid_i
+    ,input   [ 1:0]  dcache_resp_error_i
     ,input           dcache_hit_i
 
     // ---- uncached path (AXI-Lite bridge) ----------------------------------
     ,output  [31:0]  cdma_addr_o
     ,output  [31:0]  cdma_data_o
+    ,output  [ 3:0]  cdma_mask_o
     ,output          cdma_rd_o
     ,output          cdma_wr_o
     ,input   [31:0]  cdma_data_i
     ,input           cdma_valid_i
+    ,input   [ 1:0]  cdma_error_i
 );
 
 // Note on hit_o: dcache_resp_valid_i already fires at the correct,
@@ -136,7 +143,7 @@ always @(posedge clk_i or negedge rst_i) begin
         mem_busy_p <= 1'b0;
     else if (req_i)
         mem_busy_p <= 1'b1;
-    else if (mem_writeback_valid_o)
+    else if (mem_writeback_valid_o || mem_fault_o)
         mem_busy_p <= 1'b0;
 end
 
@@ -163,7 +170,7 @@ always @(posedge clk_i or negedge rst_i) begin
         fencei_active <= 1'b0;
     else if (dispatch_is_fencei)
         fencei_active <= 1'b1;
-    else if (dcache_clean_done_i)
+    else if (dcache_clean_done_i || dcache_clean_error_i)
         fencei_active <= 1'b0;
 end
 
@@ -180,12 +187,13 @@ wire        mmu_lsu_valid;
 wire [31:0] lsu_writeback_value, mmu_dcache_addr, mmu_dcache_data;
 wire        lsu_writeback_valid;
 wire [ 3:0] mmu_dcache_mask;
-wire        mmu_dcache_rd, mmu_dcache_wr;
+wire        mmu_dcache_rd, mmu_dcache_wr, mmu_cdma_wr;
+wire        mmu_dcache_flush, mmu_dcache_invalidate, mmu_dcache_writeback;
 
 // dispatch_is_fast gates lsu.v's opcode_valid_i so it does not also process an
 // access the fast path has already claimed.
 lsu u_lsu (
-    .clk_i             (clk_i), .rst_i             (rst_i),
+    .clk_i             (clk_i), .rst_i             (rst_i), .abort_i (mem_fault_o),
     .opcode_inst_i     (reg_inst_i), .opcode_rb_data_i  (reg_rb_data_i),
     .opcode_valid_i    (req_p & ~dispatch_is_fast & ~dispatch_is_fencei),
     .ex_mem_rd_i       (reg_mem_rd_i), .ex_mem_wr_i       (reg_mem_wr_i),
@@ -204,7 +212,7 @@ lsu u_lsu (
 // no zero port (cbo.zero is decoded but never reaches the cache), and the
 // I-cache invalidate now travels through Backend_top's redirect path instead.
 mmu u_mmu (
-    .clk_i               (clk_i), .rst_i               (rst_i), .priv_i              (2'b00),
+    .clk_i               (clk_i), .rst_i               (rst_i), .abort_i (mem_fault_o), .priv_i (2'b00),
     .lsu_in_addr_i       (lsu_mmu_addr), .lsu_in_data_i       (lsu_mmu_data),
     .lsu_in_rd_i         (lsu_mmu_rd), .lsu_in_wr_i         (lsu_mmu_wr),
     .lsu_in_mask_i       (lsu_mmu_mask), .lsu_in_flush_i      (lsu_mmu_dflush),
@@ -214,16 +222,36 @@ mmu u_mmu (
     .dcache_in_value_i   (dcache_resp_data_i), .dcache_in_valid_i   (dcache_resp_valid_i),
     .dcache_addr_o       (mmu_dcache_addr), .dcache_value_o      (mmu_dcache_data),
     .dcache_rd_o         (mmu_dcache_rd), .dcache_wr_o         (mmu_dcache_wr),
-    .dcache_mask_o       (mmu_dcache_mask), .dcache_flush_o      (dcache_flush_o),
-    .dcache_invalidate_o (dcache_invalidate_o), .dcache_writeback_o  (dcache_writeback_o),
+    .dcache_mask_o       (mmu_dcache_mask), .dcache_flush_o      (mmu_dcache_flush),
+    .dcache_invalidate_o (mmu_dcache_invalidate), .dcache_writeback_o  (mmu_dcache_writeback),
     .dcache_zero_o       (), .cdma_data_i         (cdma_data_i),
-    .cdma_valid_i        (cdma_valid_i), .cdma_wr_o           (cdma_wr_o), .cdma_rd_o           (cdma_rd_o),
+    .cdma_valid_i        (cdma_valid_i && !(|cdma_error_i)), .cdma_wr_o (mmu_cdma_wr), .cdma_rd_o (cdma_rd_o),
     .icache_invalidate_o ()
 );
 
 // The AXI-Lite bridge is driven from the MMU's dcache-facing address/data.
 assign cdma_addr_o = mmu_dcache_addr;
 assign cdma_data_o = mmu_dcache_data;
+assign cdma_mask_o = mmu_dcache_mask;
+
+// The board's AXI UART Lite ignores WSTRB. Reject partial stores before AXI.
+wire uart_partial_write = mmu_cdma_wr && (cdma_addr_o[31:12] == 20'h40005) &&
+                          (cdma_mask_o != 4'b1111);
+assign cdma_wr_o = mmu_cdma_wr && !uart_partial_write;
+
+assign mem_fault_o = mem_busy_p && (fencei_active ? dcache_clean_error_i :
+    ((|dcache_resp_error_i) || (cdma_valid_i && (|cdma_error_i)) || uart_partial_write));
+// A split access can fault on the second word. The MMU holds that word's
+// address until the LSU accepts the response.
+assign mem_fault_addr_o = fencei_active ? dcache_clean_error_addr_i :
+    (!mem_fast_active && mmu_dcache_addr == ({reg_mem_addr_i[31:2], 2'b0} + 32'd4))
+        ? mmu_dcache_addr : reg_mem_addr_i;
+
+// CBO controls are level requests. Stop them on the failure cycle so an
+// IDLE cache cannot accept the failed operation a second time.
+assign dcache_flush_o      = mmu_dcache_flush      && !mem_fault_o;
+assign dcache_invalidate_o = mmu_dcache_invalidate && !mem_fault_o;
+assign dcache_writeback_o  = mmu_dcache_writeback  && !mem_fault_o;
 
 // ---- track which path the currently in-flight op belongs to, so the
 // response side knows whose completion dcache_resp_valid_i represents ----
@@ -233,7 +261,7 @@ always @(posedge clk_i or negedge rst_i) begin
         mem_fast_active <= 1'b0;
     else if (dispatch_is_fast)
         mem_fast_active <= 1'b1;
-    else if (mem_fast_active & dcache_resp_valid_i)
+    else if (mem_fast_active && (dcache_resp_valid_i || mem_fault_o))
         mem_fast_active <= 1'b0;
 end
 

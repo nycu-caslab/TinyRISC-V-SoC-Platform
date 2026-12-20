@@ -50,6 +50,10 @@ reg  [2:0] cmp_op_r;
 reg  [2:0] reg_w_sel_r;
 reg  [1:0] bypass_sel_r;
 
+wire is_csr_w = (inst[6:0] == 7'b1110011) &&
+                ((funct3[1:0] == 2'b01) || (funct3[1:0] == 2'b10) ||
+                 (funct3[1:0] == 2'b11));
+
 // 0: PC, 1: rs1
 wire alu_sel1_w = ((inst&`INST_ADDI_MASK) == `INST_ADDI)   ||
                   ((inst&`INST_SLTI_MASK) == `INST_SLTI)   ||
@@ -141,7 +145,7 @@ wire is_impl_w =((inst&`INST_ADDI_MASK) == `INST_ADDI)   ||
                 ((inst&`INST_REM_MASK) == `INST_REM)        ||
                 ((inst&`INST_REMU_MASK) == `INST_REMU)      ||
                 // Zicsr
-                ((inst&`INST_CSRRS_MASK) == `INST_CSRRS)   ||
+                is_csr_w ||
                 // Zifencei
                 ((inst&`INST_IFENCE_MASK) == `INST_IFENCE) ||
                 // fence
@@ -194,7 +198,7 @@ wire reg_wr_en_w = ((inst&`INST_ADDI_MASK) == `INST_ADDI)    ||
                     ((inst&`INST_REM_MASK) == `INST_REM)        ||
                     ((inst&`INST_REMU_MASK) == `INST_REMU)      ||
                     // CSR
-                    ((inst&`INST_CSRRS_MASK) == `INST_CSRRS)   ||
+                    is_csr_w ||
                     // NPU
                     ((inst&`INST_NPU_MASK) == `INST_NPU) ;
 
@@ -226,8 +230,6 @@ wire is_MUL_DIV_w = ((inst&`INST_MUL_MASK) == `INST_MUL)        ||
                     ((inst&`INST_DIVU_MASK) == `INST_DIVU)      ||
                     ((inst&`INST_REM_MASK) == `INST_REM)        ||
                     ((inst&`INST_REMU_MASK) == `INST_REMU)      ;
-
-wire is_csr_w =     ((inst&`INST_CSRRS_MASK) == `INST_CSRRS)    ;
 
 wire is_alu_w = ((inst&`INST_ADDI_MASK) == `INST_ADDI)   ||
                 ((inst&`INST_SLTI_MASK) == `INST_SLTI)   ||
