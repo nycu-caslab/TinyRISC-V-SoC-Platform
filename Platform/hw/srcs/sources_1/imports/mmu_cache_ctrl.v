@@ -5,6 +5,7 @@
 module mmu_cache_ctrl (
      input clk_i
     ,input rst_i
+    ,input abort_i
 
     // mmu internal (data)
     ,input mmu_dcache_rd_i
@@ -50,6 +51,9 @@ assign mmu_dcachable_o = cachable_r;
 
 always @(posedge clk_i or negedge rst_i) begin
     if(~rst_i)begin
+        fsm_d_state <= FSM_IDLE;
+        fsm_d_state_pre <= FSM_IDLE;
+    end else if (abort_i) begin
         fsm_d_state <= FSM_IDLE;
         fsm_d_state_pre <= FSM_IDLE;
     end else begin

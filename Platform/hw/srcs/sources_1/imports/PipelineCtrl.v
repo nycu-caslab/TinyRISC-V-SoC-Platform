@@ -15,6 +15,8 @@
 module PipelineCtrl(
     // ---- raw conditions ----
     input  wire redirect_flush,   // branch / jump / fence.i redirect, resolved in EX
+    input  wire mem_fault_i,      // kill younger EX, pending, and MEM input
+    input  wire ID_serialize_i,   // an instruction that must wait for older MEM work
     input  wire inst_rdy_i,       // the frontend FIFO has an instruction to pop
     input  wire EX_done,          // EX has finished its own work (or holds a bubble)
     input  wire EX_has_result,    // ...and it is a real instruction, not a bubble
@@ -117,7 +119,7 @@ module PipelineCtrl(
 // cycle -- otherwise it would never depart at all.
 wire EX_own_stall = ~EX_done;
 
-assign EX_en    = ~EX_own_stall;
+assign EX_en = ~EX_own_stall | mem_fault_i;
 
 // Admission blocks on a live mem access if there is nowhere for a second
 // result to go (buffer already full), OR if the candidate genuinely needs
@@ -129,7 +131,8 @@ assign EX_en    = ~EX_own_stall;
 // (see mem_confirmed_hit_i above). Otherwise (buffer empty, candidate is
 // non-mem and independent, or candidate is mem and the in-flight one is a
 // confirmed hit) admission proceeds even with mem_busy_i high.
-wire admit_stall = EX_own_stall |
+wire serialize_stall = ID_serialize_i & (mem_busy_i | buffer_valid_i);
+wire admit_stall = EX_own_stall | serialize_stall |
     (mem_busy_i & (buffer_valid_i | (ID_is_mem_op_i & ~mem_confirmed_hit_i) | ID_load_use_hazard_i));
 
 // EX_clear normally only squashes a wrong-path instruction after a redirect.
@@ -143,7 +146,7 @@ wire admit_stall = EX_own_stall |
 // still working on. Deliberately mirrors admit_stall's condition, not plain
 // mem_busy_i: EX must NOT bubble merely because mem is busy any more, since
 // an admitted independent instruction has to be free to keep computing.
-assign EX_clear = redirect_flush |
+assign EX_clear = redirect_flush | serialize_stall |
     (mem_busy_i & (buffer_valid_i | (ID_is_mem_op_i & ~mem_confirmed_hit_i) | ID_load_use_hazard_i));
 
 // RAS-only clear: a pessimistic (never-less-restrictive) version of EX_clear
@@ -167,7 +170,7 @@ assign EX_clear = redirect_flush |
 // bit. Dropping it removes that entire dcache-tag-compare depth from RAS's
 // clear/predict_valid_o/redirect_valid_o cone, which otherwise lands
 // directly on the frontend instruction buffer's wide CE fanout.
-assign ras_clear_o = redirect_flush |
+assign ras_clear_o = redirect_flush | serialize_stall |
     (mem_busy_i & (buffer_valid_i | ID_is_mem_op_i | ID_load_use_hazard_i));
 
 // ID_en must also assert on a flush for the usual reason: PipelineRegister's
@@ -201,8 +204,8 @@ wire mem_hold = mem_busy_reg_i & ~mem_writeback_valid_i;
 wire drain          = buffer_valid_i & ~mem_hold;
 wire normal_capture = ~mem_hold & ~buffer_valid_i & EX_en;
 
-assign MEM_en    = drain | normal_capture;
-assign MEM_clear = buffer_valid_i ? 1'b0 : ~EX_has_result;
+assign MEM_en    = drain | normal_capture | mem_fault_i;
+assign MEM_clear = mem_fault_i | (~buffer_valid_i & ~EX_has_result);
 
 // Bubbles reach WB as MEM_pc_valid = 0, which Writeback already uses to
 // suppress the register write, so WB needs no bubble of its own.

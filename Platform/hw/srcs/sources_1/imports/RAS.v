@@ -31,6 +31,7 @@ module RAS #(
     input  wire        rst_n,
     input  wire        en,
     input  wire        clear,
+    input  wire        trap_i,
 
     input  wire        id_valid,
     input  wire [31:0] id_inst,
@@ -62,6 +63,8 @@ assign predict_pc_o    = stack[sp - 1'b1];
 
 always @(posedge clk or negedge rst_n) begin
     if (~rst_n) begin
+        sp <= {PTR_W{1'b0}};
+    end else if (trap_i) begin
         sp <= {PTR_W{1'b0}};
     end else if (fire) begin
         if (is_call) begin

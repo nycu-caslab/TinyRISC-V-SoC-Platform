@@ -82,7 +82,13 @@ wire [2:0]  EX_reg_w_sel_out, EX_cmp_op_out, EX_MUL_DIV_ctrl_out;
 wire [3:0]  EX_mem_ctrl_out, EX_ALU_ctrl_out;
 wire [11:0] EX_csr_addr_out;
 wire [1:0]  EX_bypass_sel_out;
-wire EX_start, MUL_DIV_start, mem_req, MUL_done, DIV_done;
+wire EX_start, MUL_DIV_start, mem_req_raw, mem_req, MUL_done, DIV_done;
+wire mem_fault;
+wire [31:0] mem_fault_addr;
+wire MEM_pc_valid, MEM_is_impl;
+wire [31:0] MEM_pc_p4;
+wire [3:0] MEM_mem_ctrl;
+wire fencei_mem_fault = mem_fault && (MEM_mem_ctrl == 4'b0110);
 wire NPU_start_raw;
 wire [31:0] MUL_DIV_out, bypass_out, csr_rd_data;
 wire [31:0] EX_mem_addr_out, EX_mem_data_wr_out;
@@ -93,7 +99,7 @@ wire        MEM_reg_wr_en, MEM_mem_rd_en;
 wire [31:0] MEM_result;
 wire [4:0]  MEM_rd;
 
-wire ID_reads_pending_load;
+wire ID_reads_pending_load, ID_serialize;
 wire mem_pending_now_or_soon, buffer_valid, buffer_pending_now_or_soon;
 
 // A RAS-predicted jalr (see RAS.v) only needs the real EX-verified flush
@@ -129,7 +135,8 @@ wire        control_resolved = EX_pc_valid_out && EX_done &&
 wire        EX_is_jalr = EX_is_j_out &&
                          ((EX_inst_out & `INST_JALR_MASK) == `INST_JALR);
 wire        control_taken = EX_is_j_out || (EX_is_br_out && br_taken);
-wire [31:0] control_target = {ALU_out[31:2], 2'b00};
+wire [31:0] control_target = {ALU_out[31:1], ALU_out[0] && !EX_is_jalr};
+wire target_misaligned = control_resolved && control_taken && (|control_target[1:0]);
 wire [31:0] control_next_pc = control_taken ? control_target : EX_pc_p4_out;
 
 // Conditional branches compare only the predicted and resolved directions.
@@ -137,7 +144,7 @@ wire [31:0] control_next_pc = control_taken ? control_target : EX_pc_p4_out;
 // JALR is excluded from the BTB and uses the separate RAS prediction.
 wire EX_jalr_mispredicted = EX_ras_predicted_out &&
     (!EX_jalr_target_valid_out ||
-     ({EX_jalr_target_out[31:2], 2'b0} != EX_ras_predicted_pc_out));
+     ({EX_jalr_target_out[31:1], 1'b0} != EX_ras_predicted_pc_out));
 wire EX_jalr_needs_flush = EX_is_jalr &&
     (!EX_ras_predicted_out || EX_jalr_mispredicted);
 wire control_direction_miss =
@@ -149,7 +156,25 @@ wire control_mispredict = control_resolved &&
 
 wire fencei_flush = EX_pc_valid_out && EX_done && EX_fetch_invalid_out;
 
-wire redirect_flush = control_mispredict | fencei_flush;
+wire csr_valid;
+wire [31:0] trap_vector, trap_return_pc;
+wire ex_system_valid = EX_pc_valid_out && EX_done;
+wire ex_ecall = ex_system_valid && (EX_inst_out == `INST_ECALL);
+wire ex_ebreak = ex_system_valid && (EX_inst_out == `INST_EBREAK);
+wire ex_mret = ex_system_valid && (EX_inst_out == `INST_MRET);
+wire ex_illegal = ex_system_valid && !ex_ecall && !ex_ebreak && !ex_mret &&
+                  (!EX_is_impl_out || (EX_is_csr_out && !csr_valid));
+wire trap_valid = mem_fault || target_misaligned || ex_ecall || ex_ebreak || ex_illegal;
+wire [31:0] trap_pc = mem_fault ? MEM_pc_p4 - 32'd4 : EX_pc_out;
+// 24 is a platform-defined synchronous exception for failed fence.i writebacks.
+wire [31:0] trap_cause = mem_fault ? (fencei_mem_fault ? 32'd24 :
+                                    (MEM_mem_rd_en ? 32'd5 : 32'd7)) :
+    target_misaligned ? 32'd0 : ex_ecall ? 32'd11 : ex_ebreak ? 32'd3 : 32'd2;
+wire [31:0] trap_value = mem_fault ? mem_fault_addr :
+    target_misaligned ? control_target : (ex_ecall || ex_ebreak) ? 32'b0 : EX_inst_out;
+
+wire redirect_flush = trap_valid | ex_mret | control_mispredict | fencei_flush;
+assign mem_req = mem_req_raw && !mem_fault;
 
 // RAS speculative redirect -- see RAS.v's header comment for why this is
 // guaranteed mutually exclusive with redirect_flush firing the same cycle.
@@ -160,7 +185,7 @@ wire [31:0] ras_predict_pc;
 // "I am an illegal instruction" -- see Exec.v's EX_done_o. EX_has_result pulls
 // the first meaning back out, which is what the EX/MEM boundary needs so a
 // bubble is never captured as a valid instruction.
-wire EX_has_result = EX_done && EX_pc_valid_out && EX_is_impl_out;
+wire EX_has_result = EX_done && EX_pc_valid_out && EX_is_impl_out && !trap_valid;
 
 // All flow control lives in PipelineCtrl; these are the raw conditions it
 // works from, and the enables/clears it hands back.
@@ -168,9 +193,10 @@ wire pc_en, ID_en, ID_clear, EX_en, EX_clear, MEM_en, MEM_clear, WB_en, WB_clear
 wire ras_clear;
 
 assign redirect_valid_o = redirect_flush | ras_predict_valid;
-assign redirect_pc_o    = redirect_flush
-    ? (control_mispredict ? control_next_pc : EX_pc_p4_out)
-    : ras_predict_pc;
+assign redirect_pc_o = trap_valid ? trap_vector :
+    ex_mret ? trap_return_pc :
+    control_mispredict ? control_next_pc :
+    fencei_flush ? EX_pc_p4_out : ras_predict_pc;
 
 assign invalidate_o = fencei_flush;
 
@@ -178,18 +204,18 @@ assign invalidate_o = fencei_flush;
 // sit dirty in the D-cache: block I-cache refills until MEM's clean_all walk is done.
 // Plain fence also sets fetch_invalid but never reaches the walk, so it is excluded.
 wire EX_is_fencei = (EX_mem_ctrl_out == 4'b0110);
-wire dcache_clean_done;
+wire dcache_clean_done, dcache_clean_error;
 reg  fencei_wait;
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n)                           fencei_wait <= 1'b0;
     else if (fencei_flush & EX_is_fencei) fencei_wait <= 1'b1;
-    else if (dcache_clean_done)           fencei_wait <= 1'b0;
+    else if (dcache_clean_done || dcache_clean_error) fencei_wait <= 1'b0;
 end
 assign ifetch_hold_o = fencei_wait;
 
 // Never allocate/train JALR in the predictor or BTB. Its dynamic target is
 // resolved by the forwarded ALU operands in EX on every execution.
-assign resolve_valid_o     = control_resolved && !EX_is_jalr;
+assign resolve_valid_o     = control_resolved && !EX_is_jalr && !trap_valid;
 assign resolve_is_branch_o = control_resolved && EX_is_br_out;
 assign resolve_is_jump_o   = control_resolved && EX_is_j_out && !EX_is_jalr;
 assign resolve_taken_o     = control_taken;
@@ -197,7 +223,8 @@ assign resolve_pc_o        = EX_pc_out;
 assign resolve_target_o    = control_target;
 
 PipelineCtrl m_PipelineCtrl(
-    .redirect_flush (redirect_flush), .inst_rdy_i     (inst_rdy_i),
+    .redirect_flush (redirect_flush), .mem_fault_i   (mem_fault),
+    .ID_serialize_i (ID_serialize),   .inst_rdy_i     (inst_rdy_i),
     .EX_done        (EX_done), .EX_has_result  (EX_has_result),
     .mem_busy_i     (mem_pending_now_or_soon), .mem_busy_reg_i (mem_busy),
     .mem_writeback_valid_i (mem_writeback_valid),
@@ -248,7 +275,7 @@ Decode m_ID(
 // execution result, since EX_jalr_mispredicted's fallback still applies).
 RAS m_RAS(
     .clk        (clk), .rst_n      (rst_n),
-    .en         (EX_en), .clear      (ras_clear),
+    .en         (EX_en), .clear      (ras_clear), .trap_i (trap_valid),
     .id_valid   (ID_pc_valid_out), .id_inst    (ID_inst_out),
     .id_rd      (decode_rd), .id_rs1     (decode_rs1),
     .id_pc_p4   (ID_pc_p4_out),
@@ -274,6 +301,11 @@ PipelineRegister #(.WIDTH(1)) m_ID_pred_taken (
 // bubble/invalid ID slot never reads as a false positive.
 wire ID_is_mem_op = ID_pc_valid_out & (mem_wr_en | mem_rd_en |
     (mem_ctrl[1:0] == 2'b11) | (mem_ctrl[2:1] == 2'b11));
+
+// Leave independent ALU operations eligible for the pending slot. Trap,
+// CSR, redirect and multi-cycle units wait until older memory can no longer fault.
+assign ID_serialize = ID_pc_valid_out &&
+    (!is_impl || is_csr || is_br || is_j || is_MUL_DIV || is_npu);
 
 // Whether the ID candidate has a genuine load-use hazard against a pending
 // load, checked against BOTH of the two places that load's rd can be sitting
@@ -341,16 +373,34 @@ Exec m_EX(
     .ras_predicted_o  (EX_ras_predicted_out), .ras_predicted_pc_o (EX_ras_predicted_pc_out),
     .jalr_target_valid_o (EX_jalr_target_valid_out), .jalr_target_o (EX_jalr_target_out),
     .br_taken_o       (br_taken), .ALU_ctrl_o       (EX_ALU_ctrl_out), .ALU_o            (ALU_out),
-    .is_MUL_DIV_o     (EX_is_MUL_DIV_out), .MUL_DIV_ctrl_o   (EX_MUL_DIV_ctrl_out), .csr_rd_data_o    (csr_rd_data),
+    .is_MUL_DIV_o     (EX_is_MUL_DIV_out), .MUL_DIV_ctrl_o   (EX_MUL_DIV_ctrl_out),
+    .csr_addr_o       (EX_csr_addr_out), .is_csr_o (EX_is_csr_out),
     .is_npu_o         (EX_is_npu_out), .bypass_sel_o     (EX_bypass_sel_out), .bypass_o         (bypass_out),
     .fetch_invalid_o  (EX_fetch_invalid_out),
     .mem_addr_o       (EX_mem_addr_out), .mem_mask_o       (EX_mem_mask_out), .mem_data_wr_o    (EX_mem_data_wr_out),
     .mem_cacheable_o  (EX_mem_cacheable_out),
 
     .EX_start_o       (EX_start), .MUL_DIV_start_o  (MUL_DIV_start), .NPU_start_o      (NPU_start_raw),
-    .mem_req_o        (mem_req), .MUL_done_i       (MUL_done), .DIV_done_i       (DIV_done),
+    .mem_req_o        (mem_req_raw), .MUL_done_i       (MUL_done), .DIV_done_i       (DIV_done),
     .NPU_done_i       (NPU_done),
     .EX_done_o        (EX_done)
+);
+
+// All CSR updates occur at the same in-order boundary as EX traps.
+wire [31:0] csr_operand = EX_inst_out[14] ? {27'b0, EX_rs1_out} : EX_fwd_data1;
+wire csr_replace = (EX_inst_out[13:12] == 2'b01);
+wire csr_set = (EX_inst_out[13:12] == 2'b10);
+wire csr_write = ex_system_valid && EX_is_csr_out && !trap_valid &&
+                 (csr_replace || (|EX_rs1_out));
+wire [31:0] csr_write_data = csr_replace ? csr_operand :
+    csr_set ? (csr_rd_data | csr_operand) : (csr_rd_data & ~csr_operand);
+CSR m_CSR (
+    .clk (clk), .rst_n (rst_n), .addr_i (EX_csr_addr_out),
+    .rd_data_o (csr_rd_data), .valid_o (csr_valid),
+    .wr_en_i (csr_write), .wr_data_i (csr_write_data),
+    .trap_i (trap_valid), .trap_pc_i (trap_pc), .trap_cause_i (trap_cause),
+    .trap_value_i (trap_value), .mret_i (ex_mret),
+    .trap_vector_o (trap_vector), .return_pc_o (trap_return_pc)
 );
 
 // ---- EX/MEM boundary ----
@@ -383,10 +433,7 @@ always @(*) begin
     endcase
 end
 
-wire        MEM_pc_valid, MEM_is_impl;
-wire [31:0] MEM_pc_p4;
 wire        MEM_mem_wr_en;
-wire [ 3:0] MEM_mem_ctrl;
 wire [31:0] MEM_mem_addr, MEM_mem_data_wr, MEM_inst, MEM_rb_data;
 wire [ 3:0] MEM_mem_mask;
 wire        MEM_mem_cacheable;
@@ -462,6 +509,7 @@ wire buffer_drain = buffer_valid & ~mem_busy;
 reg buffer_valid_r;
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n)            buffer_valid_r <= 1'b0;
+    else if (mem_fault)    buffer_valid_r <= 1'b0;
     else if (buffer_wr_en) buffer_valid_r <= 1'b1;
     else if (buffer_drain) buffer_valid_r <= 1'b0;
 end
@@ -611,6 +659,9 @@ wire        dcache_hit_o;
 
 wire [31:0] cdma_addr, cdma_wdata, cdma_data_i;
 wire        cdma_valid_i, cdma_rd_o, cdma_wr_o;
+wire [3:0]  cdma_wstrb;
+wire [1:0]  cdma_error, dcache_error;
+wire [31:0] dcache_clean_error_addr;
 
 MEM m_MEM (
     .clk_i (clk), .rst_i (rst_n),
@@ -625,6 +676,7 @@ MEM m_MEM (
 
     .mem_writeback_value_o (mem_writeback_value), .mem_writeback_valid_o (mem_writeback_valid),
     .mem_hit_o             (mem_hit),
+    .mem_fault_o           (mem_fault), .mem_fault_addr_o (mem_fault_addr),
 
     .mem_busy_o          (mem_busy),
     .mem_confirmed_hit_o (mem_confirmed_hit),
@@ -634,12 +686,15 @@ MEM m_MEM (
     .dcache_req_wr_o     (mem_dcache_req_wr), .dcache_flush_o      (mem_dcache_flush),
     .dcache_invalidate_o (mem_dcache_invalidate), .dcache_writeback_o  (mem_dcache_writeback),
     .dcache_clean_all_o  (mem_dcache_clean_all), .dcache_clean_done_i (dcache_clean_done),
+    .dcache_clean_error_i (dcache_clean_error), .dcache_clean_error_addr_i (dcache_clean_error_addr),
     .dcache_resp_data_i  (dcache_in_value_i), .dcache_resp_valid_i (dcache_in_valid_i),
+    .dcache_resp_error_i (dcache_error),
     .dcache_hit_i        (dcache_hit_o),
 
     .cdma_addr_o (cdma_addr), .cdma_data_o  (cdma_wdata),
     .cdma_rd_o   (cdma_rd_o), .cdma_wr_o    (cdma_wr_o),
-    .cdma_data_i (cdma_data_i), .cdma_valid_i (cdma_valid_i)
+    .cdma_data_i (cdma_data_i), .cdma_valid_i (cdma_valid_i),
+    .cdma_mask_o (cdma_wstrb), .cdma_error_i (cdma_error)
 );
 
 // ---- MEM occupancy ----
@@ -677,7 +732,7 @@ assign mem_pending_now_or_soon = mem_busy | mem_req;
 // ever has something NEW to offer on the one cycle a mem access is not in
 // flight, which cannot coincide with mem_writeback_valid completing one.
 wire        wb_is_impl    = MEM_is_impl;
-wire        wb_pc_valid   = MEM_pc_valid;
+wire        wb_pc_valid   = MEM_pc_valid && !mem_fault;
 wire [31:0] wb_pc_p4      = MEM_pc_p4;
 wire [4:0]  wb_rd         = MEM_rd;
 wire        wb_reg_wr_en  = mem_writeback_valid ? MEM_mem_rd_en : MEM_reg_wr_en;
@@ -687,9 +742,10 @@ dcache_pro m_dcache (
     .clk               (clk), .rst_n             (rst_n), .cpu_daddr_i       (mem_dcache_daddr),
     .cpu_data_i        (mem_dcache_data), .mask_i            (mem_dcache_mask), .cpu_req_wr        (mem_dcache_req_wr),
     .cpu_req_rd        (mem_dcache_req_rd), .cpu_data_o        (dcache_in_value_i), .dcache_rdy_o      (),
-    .dcache_data_vld_o (dcache_in_valid_i), .d_exception       (), .hit_o             (dcache_hit_o), .invalidate_i      (mem_dcache_invalidate),
+    .dcache_data_vld_o (dcache_in_valid_i), .d_exception       (dcache_error), .hit_o             (dcache_hit_o), .invalidate_i      (mem_dcache_invalidate),
     .flush_i           (mem_dcache_flush), .writeback_i       (mem_dcache_writeback), .mem_addr          (dbus_rm_addr),
     .clean_all_i       (mem_dcache_clean_all), .clean_done_o      (dcache_clean_done),
+    .clean_error_o     (dcache_clean_error), .clean_error_addr_o (dcache_clean_error_addr),
     .rm_rdy            (dbus_rm_rdy), .rm_data           (dbus_rm_data), .rm_success        (dbus_rm_success),
     .rm_complete       (dbus_rm_complete), .rm_vld            (dbus_rm_vld), .wm_rdy            (dbus_wm_rdy),
     .wm_data           (dbus_wm_data), .wm_vld            (dbus_wm_vld), .wm_success        (dbus_wm_success),
@@ -698,8 +754,8 @@ dcache_pro m_dcache (
 
 cpu_axiLite_bridge m_axi_lite_bridge (
     .aclk               (clk), .aresetn            (rst_n), .req_rd_mm          (cdma_rd_o),
-    .req_wr_mm          (cdma_wr_o), .mm_addr_i          (cdma_addr), .mm_data_i          (cdma_wdata),
-    .mm_data_out        (cdma_data_i), .mm_exception       (), .mm_rdy             (), .mm_vld             (cdma_valid_i),
+    .req_wr_mm          (cdma_wr_o), .mm_addr_i          (cdma_addr), .mm_data_i          (cdma_wdata), .mm_strb_i (cdma_wstrb),
+    .mm_data_out        (cdma_data_i), .mm_exception       (cdma_error), .mm_rdy             (), .mm_vld             (cdma_valid_i),
     .m_axi_lite_awvalid (m_axi_lite_awvalid), .m_axi_lite_awready (m_axi_lite_awready), .m_axi_lite_awaddr  (m_axi_lite_awaddr),
     .m_axi_lite_wvalid  (m_axi_lite_wvalid), .m_axi_lite_wready  (m_axi_lite_wready), .m_axi_lite_wdata   (m_axi_lite_wdata),
     .m_axi_lite_wstrb   (m_axi_lite_wstrb), .m_axi_lite_bvalid  (m_axi_lite_bvalid), .m_axi_lite_bready  (m_axi_lite_bready),

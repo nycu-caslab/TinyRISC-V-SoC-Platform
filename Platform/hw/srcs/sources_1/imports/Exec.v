@@ -120,8 +120,9 @@ module Exec(
     ,output wire is_MUL_DIV_o
     ,output wire [2:0] MUL_DIV_ctrl_o
 
-    // csr
-    ,output wire [31:0] csr_rd_data_o
+    // CSR decode carried from ID
+    ,output wire [11:0] csr_addr_o
+    ,output wire        is_csr_o
 
     // npu
     ,output wire is_npu_o
@@ -150,8 +151,6 @@ wire ALU_sel1_o;
 wire ALU_sel2_o;
 
 wire [2:0] cmp_op_o;
-wire [11:0] csr_addr_o;
-wire is_csr_o;
 wire SYS_done;
 
 // data
@@ -402,14 +401,6 @@ BranchUnit m_Branch(
     .br_taken(br_taken_o)
 );
 assign Br_done = Br_start;
-
-// CSR =========================
-CSR m_CSR(
-    .clk(clk),
-    .rst_n(rst_n),
-    .csr_rd_addr_i(csr_addr_o),
-    .csr_rd_data_o(csr_rd_data_o)
-);
 
 assign SYS_done = SYS_start;
 

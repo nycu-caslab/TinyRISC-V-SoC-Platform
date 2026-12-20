@@ -34,6 +34,7 @@ module cpu_axiLite_bridge (
     input req_wr_mm,
     input [31:0] mm_addr_i,
     input [31:0] mm_data_i,
+    input [3:0] mm_strb_i,
     
     output reg [31:0]mm_data_out,
     output [1:0]mm_exception,
@@ -57,7 +58,7 @@ module cpu_axiLite_bridge (
     output  reg     m_axi_lite_wvalid,
     input           m_axi_lite_wready,
     output reg [31:0]  m_axi_lite_wdata,
-    output [3:0] m_axi_lite_wstrb,
+    output reg [3:0] m_axi_lite_wstrb,
     
     // AXI4-Lite Master B Channel
     input           m_axi_lite_bvalid,
@@ -81,7 +82,6 @@ module cpu_axiLite_bridge (
 	
 
     reg b_exception,r_exception;
-    assign m_axi_lite_wstrb = 4'hf;
     assign mm_exception = {b_exception,r_exception};
     
     wire wdone;
@@ -127,6 +127,7 @@ module cpu_axiLite_bridge (
             w_cs <= W_IDLE;
             m_axi_lite_wvalid <= 0;
             m_axi_lite_wdata <= 0;
+            m_axi_lite_wstrb <= 0;
         end
         else begin
             case(w_cs)
@@ -135,6 +136,7 @@ module cpu_axiLite_bridge (
                         w_cs <= W_WAIT;
                         m_axi_lite_wvalid <= 1;
                         m_axi_lite_wdata <= mm_data_i;
+                        m_axi_lite_wstrb <= mm_strb_i;
                     end
                     else begin
                         w_cs <= W_IDLE;

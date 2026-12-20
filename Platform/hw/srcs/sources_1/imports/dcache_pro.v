@@ -40,8 +40,10 @@ module dcache_pro(
 	input invalidate_i,
 	input flush_i,
 	input writeback_i,
-	input clean_all_i,       // fence.i: write back every dirty line (level, held until clean_done_o)
-	output clean_done_o,     // one-cycle pulse when the whole-cache writeback walk has finished
+	input clean_all_i,       // fence.i: write back every dirty line (level, held until clean_done_o or clean_error_o)
+	output clean_done_o,     // one-cycle pulse after a successful writeback walk
+	output clean_error_o,
+	output [31:0] clean_error_addr_o,
 	
 	// mem interface //
 	output reg [31:0] mem_addr,
@@ -135,6 +137,7 @@ module dcache_pro(
 	parameter CL_WM = 8;        // fence.i walk: write that line to memory
 	parameter CL_WMEND = 9;     // fence.i walk: wait for the write response, then clear dirty
 	parameter CL_DONE = 10;     // fence.i walk: all 512 sets clean
+	parameter CL_FAIL = 11;     // fence.i walk: preserve the dirty line and report failure
 
     reg [3:0]cs, ns;
 
@@ -145,6 +148,8 @@ module dcache_pro(
 	wire walk_dty0 = vld_0 & dty_0;
 	wire walk_dty1 = vld_1 & dty_1;
 	assign clean_done_o = (cs == CL_DONE);
+	assign clean_error_o = (cs == CL_FAIL);
+	assign clean_error_addr_o = {walk_tag, walk_idx, 5'b0};
 
 	always@(posedge clk or negedge rst_n)begin
 		if(!rst_n)begin
@@ -252,11 +257,11 @@ module dcache_pro(
 						ns = CL_WMEND;
 					else
 						ns = CL_WM;
-			CL_WMEND: if(wm_complete)   // rescan the same set: the other way may be dirty too
-						ns = CL_SCAN;
+			CL_WMEND: if(wm_complete)   // rescan only after the dirty line has been written
+						ns = wm_success ? CL_SCAN : CL_FAIL;
 					else
 						ns = CL_WMEND;
-			CL_DONE: ns = IDLE;
+			CL_DONE, CL_FAIL: ns = IDLE;
 			default:ns = IDLE;
 		endcase
 	end
@@ -307,7 +312,7 @@ module dcache_pro(
 					end
 				    else if(rm_complete & ~rm_success)
 				        {exception_saf,exception_laf} = {hold_cpu_wr,~hold_cpu_wr};
-			CL_WMEND: if(wm_complete)   // clear dirty even on a failed write, so the walk always terminates
+			CL_WMEND: if(wm_complete & wm_success)
 						wr_dty = {walk_way, ~walk_way};
 			RECOMP: begin
                         //cpu_wr = {(hold_tag_i == tag_1) & hold_cpu_wr, (hold_tag_i == tag_0) & hold_cpu_wr};
