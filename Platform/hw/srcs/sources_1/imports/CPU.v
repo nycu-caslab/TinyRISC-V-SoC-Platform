@@ -68,6 +68,7 @@ module CPU(
     wire [31:0] cpu_inst_pc;
     wire [31:0] cpu_inst_data;
     wire        cpu_inst_pred_taken;
+    wire        cpu_inst_fault;
 
     wire        cpu_redirect_valid;
     wire [31:0] cpu_redirect_pc;
@@ -104,6 +105,7 @@ module CPU(
         .inst_pc_o        (cpu_inst_pc),
         .inst_o           (cpu_inst_data),
         .inst_pred_taken_o(cpu_inst_pred_taken),
+        .inst_fault_o     (cpu_inst_fault),
 
         .rm_rdy           (ibus_rm_rdy & ~cpu_ifetch_hold),
         .rm_success       (ibus_rm_success),
@@ -121,6 +123,7 @@ module CPU(
         .inst_pc_i        (cpu_inst_pc),
         .inst_i           (cpu_inst_data),
         .inst_pred_taken_i(cpu_inst_pred_taken),
+        .inst_fault_i     (cpu_inst_fault),
         .req_inst_o       (cpu_req_inst),
         
         .redirect_valid_o (cpu_redirect_valid),

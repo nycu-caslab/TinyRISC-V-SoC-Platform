@@ -41,8 +41,8 @@ module icache_plus(
     reg invld_s, flush_s;
     assign flush_status_o = flush_s;
     
-    parameter IDLE = 0, RM = 1, UPDATE = 2, RECOMP = 3;
-    reg [1:0] cs;
+    parameter IDLE = 0, RM = 1, UPDATE = 2, RECOMP = 3, FAULT = 4;
+    reg [2:0] cs;
     
     assign icache_rdy_o = (cs == IDLE) && (!fetch_vld || hit || invalidate_i || flush_i);
     
@@ -59,9 +59,10 @@ module icache_plus(
             mem_addr <= 0; icache_vld_o <= 0; invld_s <= 0; flush_s <= 0;
             cpu_inst_o <= 32'h00000013; // NOP
         end else begin
+            i_exception <= 1'b0;
             case(cs)
                 IDLE : begin
-                    vld_i <= 0; i_exception <= 0; fifo_en <= 0;
+                    vld_i <= 0; fifo_en <= 0;
                     invld_s <= 0; flush_s <= 0; mem_addr <= {tag_i, idx_i, ofs_i};
                     if(invalidate_i | flush_i) begin
                         cs <= IDLE; vld_out_inst <= 0; {wr_vld1, wr_vld0} <= 2'b00; icache_vld_o <= 0;
@@ -87,13 +88,24 @@ module icache_plus(
                         vld_i <= (!invld_s) & (!invalidate_i);
                         {wr_vld1, wr_vld0} <= fifo ? 2'b10 : 2'b01;
                     end else if(rm_complete & ~rm_success) begin
-                        cs <= IDLE; i_exception <= 1;
+                        if (invld_s || flush_s || invalidate_i || flush_i) begin
+                            cs <= IDLE;
+                        end else begin
+                            cs <= FAULT;
+                            i_exception <= 1'b1;
+                        end
                     end
                 end
                 RECOMP : begin 
                     fifo_en <= 0; cs <= IDLE; {wr_vld1, wr_vld0} <= 2'b00;
                     icache_vld_o <= 0; 
                     vld_out_inst <= 2'b00;
+                end
+                FAULT : begin
+                    // The failed fetch is queued in program order. Wait for
+                    // its trap or an older redirect before fetching again.
+                    if (invalidate_i || flush_i)
+                        cs <= IDLE;
                 end
             endcase
         end

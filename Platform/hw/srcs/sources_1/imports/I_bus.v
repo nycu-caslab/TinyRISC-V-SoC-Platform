@@ -4,6 +4,7 @@ module I_bus(
     
     output       ibus_ready,
     output       inst_valid,
+    output       inst_fault_o,
     output       ibus_hit,
     
     input        fetch_vld,
@@ -40,7 +41,6 @@ module I_bus(
         else if (fetch_vld && ibus_ready) 
             inst_pc_reg <= fetch_addr;
     end
-    assign pc_o = inst_pc_reg;
 
     // BootROM
     reg rom_vld;
@@ -95,7 +95,11 @@ module I_bus(
     assign ibus_hit   = icache_hit | rom_hit;
     assign ibus_ready = is_cache_addr ? icache_rdy : 1'b1;
     
-    assign inst_valid = icache_vld | rom_vld; 
-    assign inst_o     = icache_vld ? cache_inst : rom_inst;
+    // A miss has not completed the normal PC handshake. The cache keeps
+    // the failed request's exact PC in rm_addr until the redirect.
+    assign inst_fault_o = icache_excp;
+    assign inst_valid = icache_vld | rom_vld | inst_fault_o;
+    assign pc_o       = inst_fault_o ? rm_addr : inst_pc_reg;
+    assign inst_o     = inst_fault_o ? 32'b0 : (icache_vld ? cache_inst : rom_inst);
 
 endmodule
