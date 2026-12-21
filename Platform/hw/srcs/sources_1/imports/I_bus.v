@@ -42,6 +42,25 @@ module I_bus(
             inst_pc_reg <= fetch_addr;
     end
 
+    // An unmapped PC never hits, so Fetch_ctrl holds it until redirect.
+    // Queue one fault with inst_pc_reg, even if the front end stalls.
+    reg unmapped_vld, unmapped_sent;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            unmapped_vld  <= 1'b0;
+            unmapped_sent <= 1'b0;
+        end else if (invalidate_i || flush_i) begin
+            unmapped_vld  <= 1'b0;
+            unmapped_sent <= 1'b0;
+        end else begin
+            unmapped_vld <= 1'b0;
+            if (fetch_vld && ibus_ready && !is_rom_addr && !is_cache_addr) begin
+                unmapped_vld  <= 1'b1;
+                unmapped_sent <= 1'b1;
+            end
+        end
+    end
+
     // BootROM
     reg rom_vld;
     wire [31:0] rom_inst;
@@ -93,13 +112,13 @@ module I_bus(
     
     // output
     assign ibus_hit   = icache_hit | rom_hit;
-    assign ibus_ready = is_cache_addr ? icache_rdy : 1'b1;
+    assign ibus_ready = is_cache_addr ? icache_rdy : !unmapped_sent;
     
     // A miss has not completed the normal PC handshake. The cache keeps
     // the failed request's exact PC in rm_addr until the redirect.
-    assign inst_fault_o = icache_excp;
+    assign inst_fault_o = icache_excp | unmapped_vld;
     assign inst_valid = icache_vld | rom_vld | inst_fault_o;
-    assign pc_o       = inst_fault_o ? rm_addr : inst_pc_reg;
+    assign pc_o       = icache_excp ? rm_addr : inst_pc_reg;
     assign inst_o     = inst_fault_o ? 32'b0 : (icache_vld ? cache_inst : rom_inst);
 
 endmodule

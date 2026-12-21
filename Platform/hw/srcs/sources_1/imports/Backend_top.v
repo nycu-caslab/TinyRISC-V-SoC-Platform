@@ -156,8 +156,6 @@ wire control_direction_miss =
 wire control_mispredict = control_resolved &&
                           control_direction_miss;
 
-wire fencei_flush = EX_pc_valid_out && EX_done && EX_fetch_invalid_out;
-
 wire csr_valid;
 wire [31:0] trap_vector, trap_return_pc;
 wire ex_system_valid = EX_pc_valid_out && EX_done;
@@ -175,9 +173,10 @@ wire [31:0] trap_cause = mem_fault ? (fencei_mem_fault ? 32'd24 :
     ex_ifetch_fault ? 32'd1 : target_misaligned ? 32'd0 :
     ex_ecall ? 32'd11 : ex_ebreak ? 32'd3 : 32'd2;
 wire [31:0] trap_value = mem_fault ? mem_fault_addr :
-    ex_ifetch_fault ? EX_pc_out : target_misaligned ? control_target :
-    (ex_ecall || ex_ebreak) ? 32'b0 : EX_inst_out;
+    (ex_ifetch_fault || ex_ebreak) ? EX_pc_out : target_misaligned ? control_target :
+    ex_ecall ? 32'b0 : EX_inst_out;
 
+wire fencei_flush = ex_system_valid && EX_fetch_invalid_out && !trap_valid;
 wire redirect_flush = trap_valid | ex_mret | control_mispredict | fencei_flush;
 assign mem_req = mem_req_raw && !mem_fault;
 
@@ -213,7 +212,8 @@ wire dcache_clean_done, dcache_clean_error;
 reg  fencei_wait;
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n)                           fencei_wait <= 1'b0;
-    else if (fencei_flush & EX_is_fencei) fencei_wait <= 1'b1;
+    // A squashed fence.i cannot start a clean or produce a completion.
+    else if (fencei_flush && EX_is_fencei && mem_req) fencei_wait <= 1'b1;
     else if (dcache_clean_done || dcache_clean_error) fencei_wait <= 1'b0;
 end
 assign ifetch_hold_o = fencei_wait;
