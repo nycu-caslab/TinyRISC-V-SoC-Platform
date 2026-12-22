@@ -50,6 +50,8 @@ reg  [2:0] cmp_op_r;
 reg  [2:0] reg_w_sel_r;
 reg  [1:0] bypass_sel_r;
 
+// M-mode WFI resumes immediately. Only the exact encoding is legal.
+wire is_wfi_w = (inst == `INST_WFI);
 wire is_csr_w = (inst[6:0] == 7'b1110011) &&
                 ((funct3[1:0] == 2'b01) || (funct3[1:0] == 2'b10) ||
                  (funct3[1:0] == 2'b11));
@@ -144,6 +146,7 @@ wire is_impl_w =((inst&`INST_ADDI_MASK) == `INST_ADDI)   ||
                 ((inst&`INST_DIVU_MASK) == `INST_DIVU)      ||
                 ((inst&`INST_REM_MASK) == `INST_REM)        ||
                 ((inst&`INST_REMU_MASK) == `INST_REMU)      ||
+                is_wfi_w ||
                 // Zicsr
                 is_csr_w ||
                 // Zifencei
@@ -373,7 +376,7 @@ always @(*) begin
     // bypass_sel
     if      ((inst&`INST_LUI_MASK) == `INST_LUI)         bypass_sel_r = 1;
     // impl as nop, but still need something to start
-    else if ((inst&`INST_FENCE_MASK) == `INST_FENCE)     bypass_sel_r = 1;
+    else if (is_wfi_w || ((inst&`INST_FENCE_MASK) == `INST_FENCE)) bypass_sel_r = 1;
     else                                                 bypass_sel_r = 0;
 
     // 0: pc_p4, 1: ALU, 2: mem, 3:csr, 4: FPU, 5: bypass

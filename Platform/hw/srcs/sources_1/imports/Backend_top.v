@@ -10,6 +10,7 @@ module Backend_top (
     input  [31:0] inst_pc_i,
     input  [31:0] inst_i,
     input         inst_pred_taken_i,
+    input         inst_fault_i,
     output        req_inst_o,
     output        redirect_valid_o,
     output [31:0] redirect_pc_o,
@@ -69,6 +70,7 @@ module Backend_top (
 wire EX_done, EX_pc_valid_out, EX_is_br_out, EX_is_j_out, br_taken, EX_fetch_invalid_out;
 wire [31:0] ALU_out, EX_pc_out, EX_pc_p4_out;
 wire        ID_pred_taken_out, EX_pred_taken_out;
+wire        ID_inst_fault, EX_inst_fault;
 wire EX_ras_predicted_out;
 wire [31:0] EX_ras_predicted_pc_out;
 wire EX_jalr_target_valid_out;
@@ -154,25 +156,27 @@ wire control_direction_miss =
 wire control_mispredict = control_resolved &&
                           control_direction_miss;
 
-wire fencei_flush = EX_pc_valid_out && EX_done && EX_fetch_invalid_out;
-
 wire csr_valid;
 wire [31:0] trap_vector, trap_return_pc;
 wire ex_system_valid = EX_pc_valid_out && EX_done;
+wire ex_ifetch_fault = ex_system_valid && EX_inst_fault;
 wire ex_ecall = ex_system_valid && (EX_inst_out == `INST_ECALL);
 wire ex_ebreak = ex_system_valid && (EX_inst_out == `INST_EBREAK);
 wire ex_mret = ex_system_valid && (EX_inst_out == `INST_MRET);
-wire ex_illegal = ex_system_valid && !ex_ecall && !ex_ebreak && !ex_mret &&
+wire ex_illegal = ex_system_valid && !EX_inst_fault && !ex_ecall && !ex_ebreak && !ex_mret &&
                   (!EX_is_impl_out || (EX_is_csr_out && !csr_valid));
-wire trap_valid = mem_fault || target_misaligned || ex_ecall || ex_ebreak || ex_illegal;
+wire trap_valid = mem_fault || ex_ifetch_fault || target_misaligned || ex_ecall || ex_ebreak || ex_illegal;
 wire [31:0] trap_pc = mem_fault ? MEM_pc_p4 - 32'd4 : EX_pc_out;
 // 24 is a platform-defined synchronous exception for failed fence.i writebacks.
 wire [31:0] trap_cause = mem_fault ? (fencei_mem_fault ? 32'd24 :
                                     (MEM_mem_rd_en ? 32'd5 : 32'd7)) :
-    target_misaligned ? 32'd0 : ex_ecall ? 32'd11 : ex_ebreak ? 32'd3 : 32'd2;
+    ex_ifetch_fault ? 32'd1 : target_misaligned ? 32'd0 :
+    ex_ecall ? 32'd11 : ex_ebreak ? 32'd3 : 32'd2;
 wire [31:0] trap_value = mem_fault ? mem_fault_addr :
-    target_misaligned ? control_target : (ex_ecall || ex_ebreak) ? 32'b0 : EX_inst_out;
+    (ex_ifetch_fault || ex_ebreak) ? EX_pc_out : target_misaligned ? control_target :
+    ex_ecall ? 32'b0 : EX_inst_out;
 
+wire fencei_flush = ex_system_valid && EX_fetch_invalid_out && !trap_valid;
 wire redirect_flush = trap_valid | ex_mret | control_mispredict | fencei_flush;
 assign mem_req = mem_req_raw && !mem_fault;
 
@@ -208,7 +212,8 @@ wire dcache_clean_done, dcache_clean_error;
 reg  fencei_wait;
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n)                           fencei_wait <= 1'b0;
-    else if (fencei_flush & EX_is_fencei) fencei_wait <= 1'b1;
+    // A squashed fence.i cannot start a clean or produce a completion.
+    else if (fencei_flush && EX_is_fencei && mem_req) fencei_wait <= 1'b1;
     else if (dcache_clean_done || dcache_clean_error) fencei_wait <= 1'b0;
 end
 assign ifetch_hold_o = fencei_wait;
@@ -282,12 +287,12 @@ RAS m_RAS(
     .predict_valid_o (ras_predict_valid), .predict_pc_o    (ras_predict_pc)
 );
 
-// Prediction metadata follows the same enables and clears as the instruction
-// itself through ID and EX.  The EX copy is therefore the prediction that was
-// actually made when this exact control-flow instruction was fetched.
-PipelineRegister #(.WIDTH(1)) m_ID_pred_taken (
+// Fetch faults and predictions follow the instruction through the same
+// enables and clears, so a wrong-path fault is discarded like an instruction.
+PipelineRegister #(.WIDTH(2)) m_ID_fetch_metadata (
     .clk(clk), .rst_n(rst_n), .clear(ID_clear), .en(ID_en),
-    .data_i(inst_pred_taken_i), .data_o(ID_pred_taken_out)
+    .data_i({inst_fault_i, inst_pred_taken_i}),
+    .data_o({ID_inst_fault, ID_pred_taken_out})
 );
 
 // Whether the instruction currently sitting in ID (the next admission
@@ -342,9 +347,10 @@ Register m_Register(
     .data_i     (wb_data_in), .rd_data1_o (reg_data1_out), .rd_data2_o (reg_data2_out)
 );
 
-PipelineRegister #(.WIDTH(1)) m_EX_pred_taken (
+PipelineRegister #(.WIDTH(2)) m_EX_fetch_metadata (
     .clk(clk), .rst_n(rst_n), .clear(EX_clear), .en(EX_en),
-    .data_i(ID_pred_taken_out), .data_o(EX_pred_taken_out)
+    .data_i({ID_inst_fault, ID_pred_taken_out}),
+    .data_o({EX_inst_fault, EX_pred_taken_out})
 );
 
 Exec m_EX(

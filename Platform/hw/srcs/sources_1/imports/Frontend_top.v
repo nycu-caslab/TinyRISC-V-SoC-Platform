@@ -21,6 +21,7 @@ module Frontend_top(
     output [31:0] inst_pc_o,
     output [31:0] inst_o,
     output        inst_pred_taken_o,
+    output        inst_fault_o,
 
     input         rm_rdy,
     input         rm_success,
@@ -38,6 +39,7 @@ wire        fetch_valid;
 wire        ibus_ready;
 wire        ibus_hit;
 wire        inst_valid;
+wire        inst_fault;
 wire [31:0] fetch_addr;
 wire [31:0] inst_data;
 wire [31:0] inst_pc;
@@ -110,6 +112,7 @@ end
         .fetch_addr     (fetch_addr),
         .ibus_ready     (ibus_ready),
         .inst_valid     (inst_valid),
+        .inst_fault_o   (inst_fault),
         .ibus_hit       (ibus_hit),
         .inst_o         (inst_data),
         .pc_o           (inst_pc),
@@ -131,6 +134,7 @@ end
         .push_pc_i      (inst_pc),
         .push_inst_i    (inst_data),
         .push_pred_taken_i (issued_pred_taken),
+        .push_fault_i      (inst_fault),
         .push_ready_o   (ibuf_ready),
         .almost_full_o  (ibuf_almost_full), 
         .flush          (ibuf_flush),
@@ -138,6 +142,7 @@ end
         .inst_pc_o      (inst_pc_o),
         .inst_o         (inst_o),
         .inst_pred_taken_o (inst_pred_taken_o),
+        .inst_fault_o      (inst_fault_o),
         .req_inst_i     (req_inst_i)
     );
 
